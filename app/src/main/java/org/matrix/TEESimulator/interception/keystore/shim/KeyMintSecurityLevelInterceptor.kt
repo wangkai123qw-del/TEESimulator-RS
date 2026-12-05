@@ -7,6 +7,7 @@ import android.hardware.security.keymint.EcCurve
 import android.hardware.security.keymint.KeyOrigin
 import android.hardware.security.keymint.KeyParameter
 import android.hardware.security.keymint.KeyParameterValue
+import android.hardware.security.keymint.KeyPurpose
 import android.hardware.security.keymint.SecurityLevel
 import android.hardware.security.keymint.Tag
 import android.os.IBinder
@@ -653,6 +654,25 @@ class KeyMintSecurityLevelInterceptor(
                     )
                     logProbe("REJECT:challenge_len")
                     return InterceptorUtils.createErrorReply(KEYMINT_INVALID_INPUT_LENGTH)
+                }
+
+                // A genuine KeyMint refuses PURPOSE_ATTEST_KEY combined with any other purpose
+                // bit (KM_ERROR_INCOMPATIBLE_PURPOSE). The interception used to accept such a
+                // request, forge a software key for it, and then let the caller's following
+                // attestKey() escape to the platform's remote-provisioning path, which answers
+                // HARDWARE_TYPE_UNAVAILABLE (-49), an error code no real device produces for
+                // this request, so integrity checkers read it as a simulated TEE. Enforce the
+                // real rule here instead of fabricating a key the hardware would never create.
+                if (
+                    parsedParams.purpose.contains(KeyPurpose.ATTEST_KEY) &&
+                        parsedParams.purpose.size > 1
+                ) {
+                    SystemLogger.warning(
+                        "[TX_ID: $txId] Rejecting ATTEST_KEY with mixed purposes " +
+                            "${parsedParams.purpose} for uid=$callingUid"
+                    )
+                    logProbe("REJECT:mixed_purpose")
+                    return InterceptorUtils.createErrorReply(KEYMINT_INCOMPATIBLE_PURPOSE)
                 }
 
                 if (params.any { it.tag == Tag.CREATION_DATETIME }) {
@@ -1496,6 +1516,7 @@ class KeyMintSecurityLevelInterceptor(
         // Maximum alias length to prevent binder buffer exhaustion (Issue #109)
         // Binder buffer is ~1MB; 256KB provides 4x safety margin for transaction overhead
         private const val MAX_ALIAS_LENGTH = 256 * 1024
+        private const val KEYMINT_INCOMPATIBLE_PURPOSE = -3
         private const val KEYMINT_INVALID_INPUT_LENGTH = -21
         private const val KEYMINT_INVALID_ARGUMENT = -38
         private const val RESPONSE_INVALID_ARGUMENT = 20
